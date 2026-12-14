@@ -1,6 +1,4 @@
 # CHRONOS-PIO Custom Timing Constraints (60 MHz System Clock, Tiny Tapeout IHP CMOS5L)
-set_units -time ns -resistance Kohm -capacitance pF -voltage V -current mA
-
 set clock_port clk
 if {[info exists ::env(CLOCK_PORT)]} {
     set clock_port $::env(CLOCK_PORT)

@@ -44,8 +44,8 @@ module crc_unit (
     wire       xorout     = ctrl_q[7];
     wire [31:0] width_mask = (width_eff == 6'd32) ? 32'hFFFF_FFFF : ((32'd1 << width_eff) - 32'd1);
 
-    wire [5:0] msb_idx = width_eff - 6'd1;
-    wire       msb_bit = val_q[msb_idx[4:0]];
+    wire [4:0] msb_idx = width_eff[4:0] - 5'd1;
+    wire       msb_bit = val_q[msb_idx];
     wire       fb_ref  = val_q[0] ^ din;
     wire       fb_msb  = msb_bit  ^ din;
 

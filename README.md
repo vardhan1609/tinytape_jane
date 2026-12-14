@@ -14,7 +14,7 @@ Open-source **Quad-Engine Protocol Emulator ASIC** targeting **Tiny Tapeout IHP 
 
 - **4 × 32-bit Protocol Engines (`E0`–`E3`)**, each with a dedicated **256 × 32-bit single-port SRAM** (`RM_IHPSG13_1P_256x32_c2_bm_bist`) for deterministic, zero-contention fetch (`1,024` instructions total).
 - **RP2040-PIO-inspired Agility + PRU Computation**: 4× 32-bit registers (`R0`–`R3`), 16-operation ALU (`BITREV`, `PARITY`, `CRC_READ`, `SEXT8`), simultaneous `side`-set, cycle delays `[0..15]`, zero-overhead loops (`ZOL`), 2-level `CALL`/`RET` stack, and timeout-guarded `WAIT`.
-- **Hardware Framing Accelerators**: 12.4 fractional clock divider, edge-synchronized Digital PLL (`DPLL`), `RAW`/`NRZI`/`Manchester` codec, hardware bit-stuffer/unstuffer (`USB 6-ones`, `CAN 5-alt`, `HDLC 5-ones`), and programmable `1..32-bit` CRC unit (`CRC-5/8/15/16/32`).
+- **Hardware Framing Accelerators (`E0`–`E1`)**: Edge-synchronized Digital PLL (`DPLL`), `RAW`/`NRZI`/`Manchester` codec, hardware bit-stuffer/unstuffer (`USB 6-ones`, `CAN 5-alt`, `HDLC 5-ones`), programmable `1..32-bit` CRC unit (`CRC-5/8/15/16/32`), and `8×32` FIFOs (`E2`–`E3` carry compact `4×32` FIFOs and 12.4 fractional dividers for concurrent UART/SPI/I2C/SWD/TRACE).
 - **8-bit Cross-Core Event Matrix & RLE Logic Analyzer (`TRACE`)**: Multiple engines synchronize in 1 cycle (`IRQ`) or passively capture pin transitions with 16-bit cycle deltas (`logic_analyzer.casm`).
 
 ## Example Firmware (`sw/examples/`)

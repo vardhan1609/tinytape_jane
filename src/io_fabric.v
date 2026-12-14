@@ -83,6 +83,7 @@ module io_fabric (
         end
     endgenerate
     assign uo_proto_out = mux_out[19:13];
+    wire       _unused_io = &{mux_out[12:8], 1'b0};
 
     // ---- 2-Stage Input Synchronizers + Edge Detectors ----
     wire [19:0] raw_gpio_in = {mux_out[19:13], ui_proto_in, uio_proto_in};

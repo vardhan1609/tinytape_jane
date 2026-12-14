@@ -187,8 +187,9 @@ module tt_um_vardhan1609_chronos_pio (
     );
 
     proto_engine #(
-        .CORE_ID    (2'd2),
-        .FIFO_DEPTH (8)
+        .CORE_ID      (2'd2),
+        .FIFO_DEPTH   (4),
+        .ENABLE_ACCEL (0)
     ) u_eng2 (
         .clk              (clk),
         .rst_n            (rst_n),
@@ -224,8 +225,9 @@ module tt_um_vardhan1609_chronos_pio (
     );
 
     proto_engine #(
-        .CORE_ID    (2'd3),
-        .FIFO_DEPTH (8)
+        .CORE_ID      (2'd3),
+        .FIFO_DEPTH   (4),
+        .ENABLE_ACCEL (0)
     ) u_eng3 (
         .clk              (clk),
         .rst_n            (rst_n),

@@ -121,6 +121,7 @@ module host_spi_if (
                                                     fifo_status_flat[31:24];
 
     wire [7:0] rx_byte_done = {rx_shift_q[6:0], mosi_s2};
+    wire       _unused_spi  = &{sel_fifo_stat, rx_shift_q[7], 1'b0};
 
     always @(posedge clk) begin
         imem_req    <= 4'd0;

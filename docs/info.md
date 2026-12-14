@@ -11,13 +11,14 @@ Unlike fixed-function peripherals, CHRONOS-PIO integrates **4 independent 32-bit
 ### Core Engine Features
 - **32-bit Deterministic ISA**: `SYS`, `MOVI`/`MOVHI`, `ALU` (16 operations including hardware `BITREV`, `PARITY`, `SEXT8`, `CRC_READ`), `SET`, `OUT`, `IN`, full-duplex `XFER`, `FIFO`, `WAIT` (with cycle timeout), `JMP` (16 conditions), `IRQ` event matrix, `DPLL`, `TRACE`, `PINCFG`, `CRCCFG`, `CALL`/`RET`.
 - **Zero-Cycle Delays, Sideset & Zero-Overhead Loops (`ZOL`)**: Every instruction includes 4-bit cycle delay (`[0..15]`) and simultaneous 1/2/4-bit or optional 3-bit sideset (`side`) matching RP2040 PIO agility, plus hardware `ZOL` for bubble-free tight bit loops.
-- **Stretch-Goal Line Coding & Framing Coprocessor (per engine)**:
-  - **12.4 Fractional Clock Divider** + **Edge-Synchronized Digital PLL (DPLL)** with SE0 (`USB` EOP) and idle-timeout (`Ethernet` carrier-loss) detectors.
-  - **Line Codec**: `RAW`, `NRZI`, `MANCHESTER`, and `MANCH_INV` with optional differential TX outputs (`D+/D-`, `TX+/TX-`).
-  - **Hardware Bit-Stuffer / Unstuffer**: USB 6-ones (`NRZI`), CAN 5-same (`BRST`), and HDLC 5-ones (`FLAG`).
-  - **Programmable 1–32-bit CRC/LFSR Engine**: `CRC-5`, `CRC-8`, `CRC-15`, `CRC-16` (`0xA001`), and IEEE 802.3 `CRC-32` (`0xEDB88320`).
+- **Core-Specialized Resources (`E0`–`E1` Full Protocol + Stretch Coprocessor, `E2`–`E3` Compact Core)**:
+  - **12.4 Fractional Clock Divider** (all cores) + **Edge-Synchronized Digital PLL (DPLL)** on `E0`–`E1` with SE0 (`USB` EOP) and idle-timeout (`Ethernet` carrier-loss) detectors.
+  - **Line Codec (`E0`–`E1`)**: `RAW`, `NRZI`, `MANCHESTER`, and `MANCH_INV` with optional differential TX outputs (`D+/D-`, `TX+/TX-`).
+  - **Hardware Bit-Stuffer / Unstuffer (`E0`–`E1`)**: USB 6-ones (`NRZI`), CAN 5-same (`BRST`), and HDLC 5-ones (`FLAG`).
+  - **Programmable 1–32-bit CRC/LFSR Engine (`E0`–`E1`)**: `CRC-5`, `CRC-8`, `CRC-15`, `CRC-16` (`0xA001`), and IEEE 802.3 `CRC-32` (`0xEDB88320`).
+  - **Per-Core FIFOs**: `8×32`-bit TX/RX FIFOs on `E0`–`E1`; `4×32`-bit TX/RX FIFOs on `E2`–`E3` (`ENABLE_ACCEL=0`).
 - **20-bit Unified GPIO Fabric & Open-Drain Arbiter**: 2-stage metastability synchronizers + hardware edge detectors on all protocol pins, per-pin ownership (`E0 > E1 > E2 > E3`), and glitch-free open-drain synthesis on `uio[7:0]` (`uio_out=0`, `uio_oe=!data`).
-- **Built-in RLE Logic Analyzer (`TRACE`)**: Any unused engine can monitor `GPIO[7:0]` or `GPIO[15:8]` continuously and stream `{delta_cycles[15:0], 8'h00, pin_state[7:0]}` timestamps into its 8-word RX FIFO while other cores run protocols.
+- **Built-in RLE Logic Analyzer (`TRACE`)**: Any engine can monitor `GPIO[7:0]` or `GPIO[15:8]` continuously and stream `{delta_cycles[15:0], 8'h00, pin_state[7:0]}` timestamps into its RX FIFO while other cores run protocols.
 
 Full ISA, CSR map, and floorplan specification: [`docs/architecture.md`](architecture.md).
 

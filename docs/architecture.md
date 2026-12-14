@@ -6,12 +6,9 @@
 It integrates:
 - **4 Independent 32-bit Protocol Engines (`E0`–`E3`)**, each with:
   - Dedicated **256 × 32-bit single-port SRAM** (`RM_IHPSG13_1P_256x32_c2_bm_bist`) for zero-contention deterministic instruction fetch (1,024 × 32-bit instructions total).
-  - **4 × 32-bit registers** (`R0`/`OSR`, `R1`/`ISR`, `R2`, `R3`) + Zero-Overhead Hardware Loop (`ZOL`) + 2-level call stack.
-  - **8 × 32-bit TX FIFO** and **8 × 32-bit RX FIFO**.
-  - **12.4 Fractional Clock Divider** + **Edge-Synchronized Digital PLL (DPLL)**.
-  - **Programmable Line Codec** (`RAW`, `NRZI`, `MANCHESTER`, `MANCH_INV`) + **Bit-Stuffer/Unstuffer** (`USB 6-ones`, `CAN 5-alt`, `HDLC 5-ones`) + **Differential TX**.
-  - **Programmable CRC/LFSR Engine** (`CRC-5`, `CRC-8`, `CRC-15`, `CRC-16`, `CRC-32`, reflected or normal).
-  - **Logic Analyzer RLE Trace Mode** (`TRACE` instruction).
+  - **4 × 32-bit registers** (`R0`/`OSR`, `R1`/`ISR`, `R2`, `R3`) + Zero-Overhead Hardware Loop (`ZOL`) + 2-level call stack + **Logic Analyzer RLE Trace Mode** (`TRACE`).
+  - **TX/RX FIFOs**: `8 × 32-bit` per direction on stretch-goal cores **`E0`–`E1`**, and `4 × 32-bit` per direction on auxiliary cores **`E2`–`E3`**.
+  - **12.4 Fractional Clock Divider** on all 4 cores; **Edge-Synchronized Digital PLL (DPLL)**, **Programmable Line Codec** (`RAW`, `NRZI`, `MANCHESTER`, `MANCH_INV`), **Bit-Stuffer/Unstuffer**, and **Programmable CRC/LFSR Engine** (`CRC-5/8/15/16/32`) on stretch-goal cores **`E0`–`E1`** (`ENABLE_ACCEL=1`).
 - **8-bit Inter-Core IRQ / Event Matrix** for 1-cycle cross-engine synchronization.
 - **SPI Mode 0 Host Interface** (`RP2350` compatible) with burst SRAM loading, CSR config, FIFO streaming, atomic multi-core launch, and single-step debug.
 

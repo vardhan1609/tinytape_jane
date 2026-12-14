@@ -1,11 +1,16 @@
 {
   "//": "CHRONOS-PIO LibreLane configuration for Tiny Tapeout IHP 130nm CMOS5L (8x4 tiles, 4x 256x32 SRAMs)",
 
-  "PL_TARGET_DENSITY_PCT": 55,
+  "PL_TARGET_DENSITY_PCT": 70,
 
   "//": "60 MHz target clock (16.66 ns) matching Tiny Tapeout demo board RP2350 clock",
   "CLOCK_PERIOD": 16.66,
   "CLOCK_PORT": "clk",
+
+  "//": "Area-focused synthesis without ABC over-buffering or IO-pad selection",
+  "SYNTH_STRATEGY": "AREA 2",
+  "SYNTH_ABC_BUFFERING": false,
+  "EXTRA_EXCLUDED_CELLS": ["sg13cmos5l_IOPad*"],
 
   "//": "Custom SDC constraints applied identically to PnR and Signoff",
   "PNR_SDC_FILE": "dir::chronos.sdc",
