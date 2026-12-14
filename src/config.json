@@ -1,7 +1,7 @@
 {
   "//": "CHRONOS-PIO LibreLane configuration for Tiny Tapeout IHP 130nm CMOS5L (8x4 tiles, 4x 256x32 SRAMs)",
 
-  "PL_TARGET_DENSITY_PCT": 70,
+  "PL_TARGET_DENSITY_PCT": 78,
 
   "//": "60 MHz target clock (16.66 ns) matching Tiny Tapeout demo board RP2350 clock",
   "CLOCK_PERIOD": 16.66,

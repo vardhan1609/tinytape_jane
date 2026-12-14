@@ -330,6 +330,8 @@ module host_spi_if (
                                 irq_clr_out <= rx_byte_done;
                                 state_q     <= ST_CMD;
                             end
+
+                            default: state_q <= ST_CMD;
                         endcase
                     end
                 end

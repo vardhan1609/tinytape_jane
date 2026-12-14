@@ -16,7 +16,7 @@ set_clock_uncertainty 0.25 [get_clocks clk]
 set_clock_transition  0.15 [get_clocks clk]
 
 # Non-clock inputs & outputs (all external protocol pins + SPI pins are 2-FF synchronized internally)
-set non_clk_inputs [remove_from_collection [all_inputs] [get_ports $clock_port]]
+set non_clk_inputs [all_inputs -no_clocks]
 set io_delay [expr {$clock_period * 0.20}]
 
 set_input_delay  $io_delay -clock [get_clocks clk] $non_clk_inputs

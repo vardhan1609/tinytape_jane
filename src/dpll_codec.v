@@ -46,7 +46,7 @@ module dpll_codec (
     output wire        tx_encoded_bit  // combinational/registered NRZI or RAW bit for TX
 );
 
-    localparam LINE_RAW       = 2'd0;
+    // line_mode == 2'd0 is RAW (default/pass-through)
     localparam LINE_NRZI      = 2'd1;
     localparam LINE_MANCH     = 2'd2;
     localparam LINE_MANCH_INV = 2'd3;
@@ -54,7 +54,7 @@ module dpll_codec (
     localparam STUFF_OFF      = 2'd0;
     localparam STUFF_USB_6    = 2'd1;
     localparam STUFF_CAN_5    = 2'd2;
-    localparam STUFF_HDLC_5   = 2'd3;
+    // stuff_mode == 2'd3 is HDLC_5 (uses 5-ones threshold like CAN without alternating polarity)
 
     // ---- RX Edge Detection & DPLL ----
     reg        rx_a_prev_q;

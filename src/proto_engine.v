@@ -197,13 +197,23 @@ module proto_engine #(
     wire [31:0] tx_rdata;
     wire        tx_full, tx_empty;
     wire [FIFO_AW:0] tx_count_raw;
-    wire [3:0]  tx_count = (FIFO_AW == 2) ? {1'b0, tx_count_raw} : tx_count_raw;
+    wire [3:0]       tx_count;
 
     reg         rx_push_pulse;
     reg  [31:0] rx_wdata_next;
     wire        rx_full, rx_empty;
     wire [FIFO_AW:0] rx_count_raw;
-    wire [3:0]  rx_count = (FIFO_AW == 2) ? {1'b0, rx_count_raw} : rx_count_raw;
+    wire [3:0]       rx_count;
+
+    generate
+        if (FIFO_AW == 2) begin : gen_fifo_cnt2
+            assign tx_count = {1'b0, tx_count_raw};
+            assign rx_count = {1'b0, rx_count_raw};
+        end else begin : gen_fifo_cnt3
+            assign tx_count = tx_count_raw;
+            assign rx_count = rx_count_raw;
+        end
+    endgenerate
 
     reg         tx_flush_pulse, rx_flush_pulse;
 
