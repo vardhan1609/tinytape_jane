@@ -1,0 +1,42 @@
+; CHRONOS-PIO Firmware: Low-Speed USB 1.5 Mbps TX (NRZI + 6-ones Bit-Stuff + CRC-16 + SE0 EOP)
+; Assumes: CLKDIV = 1.0 (0x0010), dpll_period = 40, tx_pace_en = 1 (CSR_CTRL[22]) @ 60 MHz -> 1.5 Mbps
+;          out_base = 0 (uio[0]=D-, uio[1]=D+), line_mode=NRZI, stuff_mode=USB_6_ONES, diff_tx_en=1, tx_nrzi_init=1
+; TX FIFO: word0 = payload_byte_count (0 for token/handshake, N for DATA), word1 = PID[7:0], word2.. = bytes[7:0]
+
+    CRCCFG POLY_LO, 0xA001  ; Reflected USB CRC-16
+    CRCCFG POLY_HI, 0x0000
+    CRCCFG INIT_LO, 0xFFFF
+    CRCCFG INIT_HI, 0x0000
+    CRCCFG CTRL, 0xD0       ; width=16, refin=1, xorout=1
+    SET OE, 0               ; Float bus when idle
+loop:
+    PULL R2                 ; R2 = number of data bytes (after PID)
+    SET PINS, 1             ; Pre-drive J state (D-=1, D+=0)
+    SET OE, 3, 2            ; Enable D- & D+ outputs
+    CRC_CLR
+    STUFF_CLR
+    MOVI R0, 0x80           ; USB SYNC pattern
+    OUT R0, 8, +LINE, STREAM
+    PULL R0                 ; Pull PID byte
+    OUT R0, 8, +LINE, STREAM
+    CMP R2, 0
+    JMP Z, skip_data
+data_loop:
+    PULL R0                 ; Pull next payload byte in R0[7:0]
+    OUT R0, 8, +LINE, +CRC, STREAM
+    DEC R2
+    JMP NZ, data_loop
+    CRC_READ R0             ; Read 16-bit inverted CRC-16
+    OUT R0, 16, +LINE, STREAM
+skip_data:
+    MOVI R2, 0
+    OUT R2, 2, DIFF         ; Drive SE0 (D+=0, D-=0)
+    MOVI R3, 77             ; Hold SE0 for ~80 cycles (2 bit times)
+    ZOL se0_w, se0_w
+se0_w:
+    NOP
+    SET PINS, 1 [15]        ; Return to J state (~1 bit time)
+    NOP [15]
+    NOP [7]
+    SET OE, 0, 2            ; Tri-state USB D+/D-
+    JMP loop

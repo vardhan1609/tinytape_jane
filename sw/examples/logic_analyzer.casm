@@ -1,0 +1,8 @@
+; CHRONOS-PIO Firmware: 8-Channel Cycle-Accurate RLE Logic Analyzer
+; Assumes: CLKDIV = 1.0 (0x0010), captures uio[7:0] edges with 16-bit cycle delta timestamps
+; RX FIFO word format: {delta_cycles[15:0], 8'h00, pin_state[7:0]}
+
+    TRACE SAMPLE, 0xFF, 0   ; Push initial baseline pin snapshot
+loop:
+    TRACE EDGE, 0xFF, 0     ; Wait for any change on uio[7:0], push {delta, pins}
+    JMP loop

@@ -1,0 +1,15 @@
+; CHRONOS-PIO Firmware: UART 8N1 RX (8 ticks/bit via CLKDIV)
+; Assumes: in_base = RX_PIN, CLKDIV = 8 ticks/bit
+
+    MOVI R1, 0
+loop:
+    WAIT PIN, 0, 0 [7]      ; Detect start bit low, wait 8 ticks (past start edge)
+    MOVI R3, 7              ; 8 data bits
+    ZOL bit_rx, bit_rx      ; Configure zero-overhead loop
+    NOP [1]                 ; Align to exact center of bit 0 (tick 12)
+bit_rx:
+    IN R1, 1 [7]            ; Sample bit center every 8 ticks (shifts into R1[31:24])
+    SHR R1, R1, 24          ; Align received byte to R1[7:0]
+    PUSH R1                 ; Push byte to RX FIFO
+    WAIT PIN, 1, 0          ; Wait for stop bit high
+    JMP loop

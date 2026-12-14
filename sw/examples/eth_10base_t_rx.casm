@@ -1,0 +1,28 @@
+; CHRONOS-PIO Firmware: 10BASE-T Ethernet 10 Mbps RX (Manchester DPLL + SFD Lock + CRC-32)
+; Assumes: CLKDIV = 1.0 (0x0010), in_base = 8 (ui_in[3]), line_mode=MANCH, dpll_period=6
+
+    CRCCFG POLY_LO, 0x8320
+    CRCCFG POLY_HI, 0xEDB8
+    CRCCFG INIT_LO, 0xFFFF
+    CRCCFG INIT_HI, 0xFFFF
+    CRCCFG CTRL, 0xE0       ; IEEE 802.3 CRC-32
+loop:
+    DPLL INIT, 8, 6         ; 6 cycles/bit @ 60 MHz = 10 Mbps Manchester
+    CRC_CLR
+    WAIT DPLL_EDGE          ; Wait for first preamble transition
+    MOVI R2, 0
+sfd_hunt:
+    IN R2, 1, +LINE, STREAM ; Shift 1 Manchester bit into R2[31] (keeps R1/isr_cnt clean)
+    SHR R3, R2, 24
+    CMP R3, 0xD5            ; Matched IEEE 802.3 SFD (0xD5)?
+    JMP NZ, sfd_hunt
+    MOVI R1, 0              ; Clear ISR before payload
+rx_word:
+    IN R1, 32, +LINE, +CRC, STREAM, APUSH
+    JMP EOP, rx_done
+    JMP rx_word
+rx_done:
+    CRC_READ R2             ; Push CRC-32 residual (0x2144DF1C for valid Ethernet FCS!)
+    PUSH R2
+    DPLL STOP
+    JMP loop

@@ -1,0 +1,29 @@
+; CHRONOS-PIO Firmware: Low-Speed USB 1.5 Mbps RX (DPLL + NRZI + Unstuff + CRC-16 + SE0 EOP)
+; Assumes: CLKDIV = 1.0 (0x0010), in_base = 0 (uio[0]=D-, uio[1]=D+), line_mode=NRZI, stuff_mode=USB_6_ONES, diff_tx_en=1
+
+    CRCCFG POLY_LO, 0xA001
+    CRCCFG POLY_HI, 0x0000
+    CRCCFG INIT_LO, 0xFFFF
+    CRCCFG INIT_HI, 0x0000
+    CRCCFG CTRL, 0xD0       ; CRC-16 reflected + xorout
+loop:
+    DPLL INIT, 0, 40        ; 40 cycles/bit @ 60 MHz = 1.5 Mbps
+    CRC_CLR
+    WAIT DPLL_EDGE          ; Wait for J->K transition (start of SYNC)
+    IN R1, 8, +LINE, STREAM ; Receive SYNC byte (0x80)
+    SHR R1, R1, 24
+    PUSH R1                 ; Push SYNC byte and clear R1/isr_cnt
+    IN R1, 8, +LINE, STREAM ; Receive PID byte (not in CRC-16)
+    SHR R1, R1, 24
+    PUSH R1                 ; Push PID byte and clear R1/isr_cnt
+rx_data:
+    IN R1, 8, +LINE, +CRC, STREAM
+    JMP EOP, rx_done        ; SE0 detected by DPLL -> packet ended!
+    SHR R1, R1, 24
+    PUSH R1                 ; Push data/CRC byte to RX FIFO
+    JMP rx_data
+rx_done:
+    CRC_READ R2             ; Push residual CRC
+    PUSH R2
+    DPLL STOP
+    JMP loop

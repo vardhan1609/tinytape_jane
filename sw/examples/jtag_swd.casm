@@ -1,0 +1,55 @@
+; CHRONOS-PIO Firmware: ARM SWD Debug Probe (Half-duplex SWDIO=uio[0], SWCLK=uo[1])
+; TX FIFO word 0: 8-bit SWD request packet in [7:0] (LSB-first)
+; If RnW==1 (bit 2 of request): turnaround + 3-bit ACK + 32-bit RDATA + parity -> RX FIFO
+
+    SET OE, 1               ; Drive SWDIO output
+    SET PINS, 0 side 0
+loop:
+    PULL R0 side 0          ; R0[7:0] = 8-bit SWD header
+    MOV R2, R0              ; Save header for RnW check
+    MOVI R3, 7
+    ZOL hdr_b, hdr_end
+hdr_b:
+    OUT R0, 1 side 0 [1]    ; Drive header bit while SWCLK=0
+hdr_end:
+    NOP side 1 [1]          ; Rising edge SWCLK=1
+    ; Switch to input for 1 turnaround + 3 ACK bits
+    SET OE, 0 side 0 [1]    ; Hi-Z turnaround
+    NOP side 1 [1]
+    MOVI R1, 0
+    MOVI R3, 2
+    ZOL ack_0, ack_1
+ack_0:
+    NOP side 0 [1]
+ack_1:
+    IN R1, 1 side 1 [1]     ; Sample 3-bit ACK
+    SHR R1, R1, 29
+    PUSH R1                 ; Report ACK to host
+    AND R2, R2, 4           ; Check RnW bit (bit 2)
+    JMP Z, swd_write
+    ; SWD Read: 32 data bits + 1 parity bit
+    MOVI R3, 31
+    ZOL rd_0, rd_1
+rd_0:
+    NOP side 0 [1]
+rd_1:
+    IN R1, 1 side 1 [1]
+    PUSH R1                 ; Push 32-bit RDATA
+    IN R1, 1 side 0 [1]     ; Sample parity bit
+    SHR R1, R1, 31
+    PUSH R1 side 1
+    SET OE, 1 side 0
+    JMP loop
+swd_write:
+    PULL R0 side 0          ; Pull 32-bit WDATA
+    PARITY R2, R0           ; Hardware 1-cycle even parity!
+    SET OE, 1 side 0 [1]    ; Turnaround back to output
+    MOVI R3, 31
+    ZOL wr_0, wr_1
+wr_0:
+    OUT R0, 1 side 0 [1]
+wr_1:
+    NOP side 1 [1]
+    OUT R2, 1 side 0 [1]    ; Send parity bit
+    NOP side 1 [1]
+    JMP loop

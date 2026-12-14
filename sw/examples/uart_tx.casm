@@ -1,0 +1,14 @@
+; CHRONOS-PIO Firmware: UART 8N1 TX (8 ticks/bit via CLKDIV)
+; Assumes: out_base = TX_PIN, set_base = TX_PIN, set_cnt = 1
+; For 115200 bps @ 60 MHz: CLKDIV = 65.125 (0x0412) -> 8 ticks/bit
+
+    SET PINS, 1             ; Idle TX high
+loop:
+    PULL R0                 ; Wait for TX word (byte in bits [7:0])
+    MOVI R3, 7              ; 8 data bits (0..7)
+    ZOL bit_tx, bit_tx      ; Zero-overhead 1-instruction loop
+    SET PINS, 0 [7]         ; Start bit (0) for 8 ticks
+bit_tx:
+    OUT R0, 1 [7]           ; Data bit (LSB first) for 8 ticks
+    SET PINS, 1 [7]         ; Stop bit (1) for 8 ticks
+    JMP loop

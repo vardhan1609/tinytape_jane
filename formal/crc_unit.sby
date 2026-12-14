@@ -1,0 +1,21 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 12
+cover: mode cover
+cover: depth 12
+
+[engines]
+smtbmc yices
+
+[script]
+read_verilog -formal crc_unit.v
+read_verilog -formal crc_unit_formal.v
+prep -top crc_unit_formal
+
+[files]
+../src/crc_unit.v
+crc_unit_formal.v

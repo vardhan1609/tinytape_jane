@@ -1,0 +1,15 @@
+; CHRONOS-PIO Firmware: SPI Mode 0 Controller (MSB-first, 8-bit frames)
+; Pinout: out_base = MOSI, in_base = MISO, ss_base = SCLK (bit 0) & CS_N (bit 1), ss_mode = 2
+
+    SET PINS, 0 side 2      ; CS_N = 1, SCLK = 0
+loop:
+    PULL R0 side 2          ; Pull TX byte (MSB-aligned in R0[31:24])
+    MOVI R3, 7 side 0       ; Assert CS_N = 0, SCLK = 0
+    ZOL spi_b0, spi_b1 side 0
+spi_b0:
+    OUT R0, 1, MSB side 0 [1] ; Drive MOSI with SCLK=0 (2 cycles setup)
+    NOP side 1 [2]          ; Rising edge SCLK=1, wait 3 cycles for MISO sync
+spi_b1:
+    IN R1, 1, MSB side 1    ; Sample MISO while SCLK=1 (ZOL wraps with 0 overhead)
+    PUSH R1 side 2          ; Deassert CS_N=1, SCLK=0, push RX byte
+    JMP loop side 2

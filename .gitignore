@@ -9,5 +9,9 @@ src/user_config.json
 src/config_merged.json
 test/sim_build
 test/__pycache__/
+sw/__pycache__/
+.pytest_cache/
+formal/*_prove/
+formal/*_cover/
 test/results.xml
 test/gate_level_netlist.v

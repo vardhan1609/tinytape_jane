@@ -1,0 +1,37 @@
+; CHRONOS-PIO Firmware: CAN Bus Frame TX (CRC-15 + 5-bit alternating stuff)
+; Assumes: out_base=0 (TX), stuff_mode=CAN_5_ALT, line_mode=RAW, od_mask=1
+; CRC-15: poly=0x4599, init=0, width=15, refin=0, xorout=0
+
+    CRCCFG POLY_LO, 0x4599
+    CRCCFG POLY_HI, 0x0000
+    CRCCFG INIT_LO, 0x0000
+    CRCCFG INIT_HI, 0x0000
+    CRCCFG CTRL, 0x0F       ; width=15, MSB-first, xorout=0
+    SET PINS, 1             ; Recessive idle
+loop:
+    PULL R2                 ; R2 = payload bit count (e.g. 19 header + 64 data = 83 bits)
+    CRC_CLR
+    STUFF_CLR
+    SET PINS, 0             ; SOF (dominant 0) - counts into stuffer
+    CRCCFG FEED, 0          ; Feed SOF into CRC-15
+tx_word:
+    PULL R0                 ; Next 32-bit word (MSB-first)
+    CMP R2, 32
+    JMP C, send_rem         ; If R2 < 32, send remaining bits
+    OUT R0, 32, MSB, +LINE, +CRC, STREAM
+    SUB R2, R2, 32
+    JMP NZ, tx_word
+    JMP send_crc
+send_rem:
+    ; For demo/fixed 16-bit tail or general tail: shift R2 bits
+    OUT R0, 1, MSB, +LINE, +CRC, STREAM
+    DEC R2
+    JMP NZ, send_rem
+send_crc:
+    CRC_READ R0
+    SHL R0, R0, 17          ; Align 15-bit CRC to MSB [31:17]
+    OUT R0, 15, MSB, +LINE, STREAM
+    PINCFG LINE, 0          ; Disable stuffing for CRC delimiter / ACK / EOF
+    SET PINS, 1 [9]         ; CRC delim + ACK slot + 7-bit EOF recessive
+    PINCFG LINE, 0x08       ; Re-enable CAN_5_ALT stuffing (stuff_mode=2 -> bits[3:2]=2 -> 8)
+    JMP loop
