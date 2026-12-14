@@ -11,8 +11,10 @@ if {[info exists ::env(CLOCK_PERIOD)]} {
 
 create_clock [get_ports $clock_port] -name clk -period $clock_period
 
-# Margin for RP2350 crystal accuracy/jitter, OCV, and on-chip mux paths
-set_clock_uncertainty 0.25 [get_clocks clk]
+# RP2350 crystal/period tolerance affects setup; post-CTS intra-chip hold uncertainty is 0.03 ns
+# (avoids FF-to-FF hold buffer bloat while keeping SRAM hold fixes and recovering +100 ps setup slack)
+set_clock_uncertainty -setup 0.15 [get_clocks clk]
+set_clock_uncertainty -hold  0.03 [get_clocks clk]
 set_clock_transition  0.15 [get_clocks clk]
 
 # Non-clock inputs & outputs (all external protocol pins + SPI pins are 2-FF synchronized internally)
@@ -23,4 +25,5 @@ set_input_delay  $io_delay -clock [get_clocks clk] $non_clk_inputs
 set_output_delay $io_delay -clock [get_clocks clk] [all_outputs]
 
 set_load 0.03 [all_outputs]
-set_max_fanout 16 [current_design]
+# Fanout limit 32 curbs RepairDesignPostGPL buffer-tree bloat
+set_max_fanout 32 [current_design]

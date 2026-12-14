@@ -98,16 +98,8 @@ module proto_engine #(
     reg        autopush_en_q;
     reg [5:0]  pull_thresh_q;
     reg [5:0]  push_thresh_q;
-    reg [1:0]  line_mode_q;
-    reg [1:0]  stuff_mode_q;
-    reg        diff_tx_en_q;
-    reg        tx_nrzi_init_q;
-    reg        tx_pace_en_q;
 
     reg [15:0] div_val_q;
-    reg [11:0] dpll_period_q;
-    reg [3:0]  dpll_eop_bits_q;
-    reg [11:0] tx_pace_cnt_q;
 
     reg [4:0]  out_base_q;
     reg [4:0]  out_cnt_q;
@@ -134,7 +126,6 @@ module proto_engine #(
     reg        step_active_q;
 
     reg [5:0]  stream_rem_q;
-    reg        manch_half_q;
     reg        stream_started_q;
     reg [7:0]  wait_to_cnt_q;
     reg        wait_active_q;
@@ -155,9 +146,6 @@ module proto_engine #(
     reg [7:0]  ret_stack_1_q;
     reg [1:0]  ret_sp_q;
 
-    reg        dpll_en_q;
-    reg [4:0]  dpll_pin_q;
-
     reg [7:0]  trace_prev_q;
     reg        trace_armed_q;
     reg [15:0] trace_last_ts_q;
@@ -172,7 +160,8 @@ module proto_engine #(
     reg [15:0] div_acc_q;
     wire       div_bypass = (div_val_q <= 16'd16);
     wire [16:0] div_sum   = {1'b0, div_acc_q} + 17'd16;
-    wire       step_en    = div_bypass ? 1'b1 : (div_sum >= {1'b0, div_val_q});
+    wire [16:0] div_diff  = div_sum - {1'b0, div_val_q};
+    wire       step_en    = div_bypass ? 1'b1 : !div_diff[16];
 
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -183,7 +172,7 @@ module proto_engine #(
             if (div_bypass) begin
                 div_acc_q <= 16'd0;
             end else if (step_en) begin
-                div_acc_q <= div_sum[15:0] - div_val_q;
+                div_acc_q <= div_diff[15:0];
             end else begin
                 div_acc_q <= div_sum[15:0];
             end
@@ -336,45 +325,289 @@ module proto_engine #(
     wire [31:0] out_src_val_comb = (ir_pay[19:18] == 2'd0) ? reg_r0_q :
                                    (ir_pay[19:18] == 2'd1) ? reg_r1_q :
                                    (ir_pay[19:18] == 2'd2) ? reg_r2_q : reg_r3_q;
-    wire [31:0] dst_17_16_comb   = (ir_pay[17:16] == 2'd0) ? reg_r0_q :
-                                   (ir_pay[17:16] == 2'd1) ? reg_r1_q :
-                                   (ir_pay[17:16] == 2'd2) ? reg_r2_q : reg_r3_q;
-    wire [31:0] fifo_16_15_comb  = (ir_pay[16:15] == 2'd0) ? reg_r0_q :
-                                   (ir_pay[16:15] == 2'd1) ? reg_r1_q :
-                                   (ir_pay[16:15] == 2'd2) ? reg_r2_q : reg_r3_q;
+    wire [1:0]  aux_reg_sel      = (ir_op == OP_XFER) ? ir_pay[17:16] : ir_pay[16:15];
+    wire [31:0] aux_reg_val_comb = (aux_reg_sel == 2'd0) ? reg_r0_q :
+                                   (aux_reg_sel == 2'd1) ? reg_r1_q :
+                                   (aux_reg_sel == 2'd2) ? reg_r2_q : reg_r3_q;
     wire        tx_raw_bit_comb  = ir_pay[7] ? out_src_val_comb[31] : out_src_val_comb[0];
     wire        xfer_tx_bit_comb = ir_pay[8] ? out_src_val_comb[31] : out_src_val_comb[0];
 
-    // ---- CRC Coprocessor ----
-    reg         crc_clr_pulse;
-    reg         crc_step_pulse;
-    reg         crc_din_bit;
-    reg         crc_cfg_poly_lo, crc_cfg_poly_hi, crc_cfg_init_lo, crc_cfg_init_hi, crc_cfg_ctrl;
-    reg  [15:0] crc_cfg_imm;
-    wire [31:0] crc_poly_out, crc_init_out, crc_raw, crc_out;
-    wire [7:0]  crc_ctrl_out;
-    wire        crc_nz;
+    // ---- Accelerator Interface Wires (tied off when ENABLE_ACCEL == 0) ----
+    wire [6:0]  acc_csr_ctrl_bits;
+    wire [15:0] acc_clkdiv_hi;
+    wire        acc_csr_sel;
+    wire [31:0] acc_csr_rdata;
+    wire [2:0]  acc_status_bits;
+    wire [31:0] acc_crc_out;
+    wire        acc_jmp_hit;
+    wire        acc_wait_hit;
+    wire        acc_fast_event;
+    wire        acc_out_pace_wait;
+    wire        acc_out_pace_done;
+    wire        acc_out_pace_en;
+    wire        acc_out_diff_tx;
+    wire        acc_out_bit;
+    wire        acc_out_adv;
+    wire        acc_in_eop;
+    wire        acc_in_rx_ready;
+    wire        acc_in_bit;
 
-    wire        csr_crc_poly_we = host_csr_we && (host_csr_addr == CSR_CRC_POLY);
-    wire        csr_crc_init_we = host_csr_we && (host_csr_addr == CSR_CRC_INIT);
-    wire        csr_crc_ctrl_we = host_csr_we && (host_csr_addr == CSR_CRC_CTRL);
-    wire        csr_crc_val_we  = host_csr_we && (host_csr_addr == CSR_CRC_VAL);
-    wire [31:0] crc_wdata_mux   = (csr_crc_poly_we || csr_crc_init_we || csr_crc_ctrl_we || csr_crc_val_we)
-                                  ? host_csr_wdata : {16'd0, crc_cfg_imm};
+    wire [5:0] eff_pull_thresh = (pull_thresh_q == 6'd0) ? 6'd32 : pull_thresh_q;
+    wire [5:0] eff_push_thresh = (push_thresh_q == 6'd0) ? 6'd32 : push_thresh_q;
+    wire       osr_empty_flag  = (osr_used_q >= eff_pull_thresh);
+    wire       isr_full_flag   = (isr_cnt_q  >= eff_push_thresh);
 
-    // ---- DPLL & Line Codec Coprocessor ----
-    reg  dpll_clr_pulse, dpll_sync_pulse;
-    reg  tx_stuff_clr_pulse;
-    wire tx_bit_step_comb, tx_stuff_step_comb;
-    wire dpll_tick, rx_data_valid, rx_decoded_bit, dpll_edge_pulse, eop_flag, stuff_err_flag;
-    wire tx_stuff_req, tx_encoded_bit;
+    // ---- Shared Combinational Barrel Shifters & ALU ----
+    wire [3:0]  alu_fn  = ir_pay[19:16];
+    wire [1:0]  alu_rd  = ir_pay[15:14];
+    wire [1:0]  alu_rs1 = ir_pay[13:12];
+    wire [1:0]  alu_rs2 = ir_pay[11:10];
+    wire        alu_ien = ir_pay[9];
+    wire [8:0]  alu_imm = ir_pay[8:0];
 
-    wire [4:0] dpll_pin_b = (dpll_pin_q == 5'd19) ? 5'd0 : (dpll_pin_q + 5'd1);
-    wire       rx_pin_a   = gpio_in_sync[dpll_pin_q];
-    wire       rx_pin_b   = gpio_in_sync[dpll_pin_b];
+    wire [31:0] alu_a = (alu_rs1 == 2'd0) ? reg_r0_q :
+                        (alu_rs1 == 2'd1) ? reg_r1_q :
+                        (alu_rs1 == 2'd2) ? reg_r2_q : reg_r3_q;
+    wire [31:0] alu_rs2_val = (alu_rs2 == 2'd0) ? reg_r0_q :
+                              (alu_rs2 == 2'd1) ? reg_r1_q :
+                              (alu_rs2 == 2'd2) ? reg_r2_q : reg_r3_q;
+    wire [31:0] alu_b = alu_ien ? {{23{alu_imm[8]}}, alu_imm} : alu_rs2_val;
 
+    wire [5:0]  cnt_eff_comb = (ir_pay[17:12] == 6'd0) ? 6'd32 : ir_pay[17:12];
+    wire [4:0]  rev_sh_amt   = 5'd0 - cnt_eff_comb[4:0]; // (32 - cnt) mod 32
+
+    reg [31:0] mask_c_comb;
+    integer    tm;
+    always @(*) begin
+        for (tm = 0; tm < 32; tm = tm + 1)
+            mask_c_comb[tm] = (cnt_eff_comb > tm[5:0]);
+    end
+
+    reg [31:0] cap_val_comb;
+    always @(*) begin
+        case (ir_pay[11:10])
+            2'd0: cap_val_comb = {12'd0, in_pins_window} & mask_c_comb;
+            2'd1: cap_val_comb = acc_crc_out & mask_c_comb;
+            2'd2: cap_val_comb = {16'd0, global_cycle_cnt} & mask_c_comb;
+            2'd3: cap_val_comb = 32'd0;
+        endcase
+    end
+
+    reg [31:0] shl_a, shr_a;
+    reg [4:0]  shl_amt, shr_amt;
+    always @(*) begin
+        if (ir_op == OP_OUT) begin
+            shl_a   = out_src_val_comb;
+            shl_amt = cnt_eff_comb[4:0];
+            shr_a   = out_src_val_comb;
+            shr_amt = ir_pay[7] ? rev_sh_amt : cnt_eff_comb[4:0];
+        end else if (ir_op == OP_IN) begin
+            shl_a   = ir_pay[7] ? out_src_val_comb : cap_val_comb;
+            shl_amt = ir_pay[7] ? cnt_eff_comb[4:0] : rev_sh_amt;
+            shr_a   = out_src_val_comb;
+            shr_amt = cnt_eff_comb[4:0];
+        end else begin
+            shl_a   = alu_a;
+            shl_amt = alu_b[4:0];
+            shr_a   = alu_a;
+            shr_amt = alu_b[4:0];
+        end
+    end
+    wire [31:0] shl_res = shl_a << shl_amt;
+    wire [31:0] shr_res = shr_a >> shr_amt;
+
+    wire        alu_is_inc_dec = (alu_fn == 4'hD) || (alu_fn == 4'hE);
+    wire        alu_is_sub     = (alu_fn == 4'h2) || (alu_fn == 4'h8) || (alu_fn == 4'hE);
+    wire [31:0] alu_add_b      = alu_is_inc_dec ? 32'd1 : alu_b;
+    wire [32:0] alu_addsub_sum = {1'b0, alu_a} + {1'b0, (alu_is_sub ? ~alu_add_b : alu_add_b)} + {32'd0, alu_is_sub};
+    wire [31:0] alu_addsub_res = alu_addsub_sum[31:0];
+    wire        alu_addsub_c   = alu_is_sub ? ~alu_addsub_sum[32] : alu_addsub_sum[32];
+
+    reg [31:0] alu_res;
+    reg        alu_carry;
+    always @(*) begin
+        alu_res   = 32'd0;
+        alu_carry = 1'b0;
+        case (alu_fn)
+            4'h0: alu_res = alu_b;
+            4'h1, 4'h2, 4'h8, 4'hD, 4'hE: begin
+                alu_res   = alu_addsub_res;
+                alu_carry = alu_addsub_c;
+            end
+            4'h3: alu_res = alu_a & alu_b;
+            4'h4: alu_res = alu_a | alu_b;
+            4'h5: alu_res = alu_a ^ alu_b;
+            4'h6: alu_res = shl_res;
+            4'h7: alu_res = shr_res;
+            4'h9: alu_res = ~alu_a;
+            4'hA: alu_res = bitrev32(alu_a);
+            4'hB: alu_res = {31'd0, ^alu_a};
+            4'hC: alu_res = acc_crc_out;
+            4'hF: alu_res = {{24{alu_a[7]}}, alu_a[7:0]};
+        endcase
+    end
+
+    // ---- JMP Condition ----
+    wire [3:0] jmp_cond = ir_pay[19:16];
+    wire [4:0] jmp_pin  = (ir_pay[12:8] >= 5'd20) ? 5'd0 : ir_pay[12:8];
+    reg        jmp_taken_comb;
+    always @(*) begin
+        case (jmp_cond)
+            4'h0: jmp_taken_comb = 1'b1;
+            4'h1: jmp_taken_comb = flag_z_q;
+            4'h2: jmp_taken_comb = !flag_z_q;
+            4'h3: jmp_taken_comb = flag_c_q;
+            4'h4: jmp_taken_comb = !flag_c_q;
+            4'h5: jmp_taken_comb = gpio_in_sync[jmp_pin];
+            4'h6: jmp_taken_comb = !gpio_in_sync[jmp_pin];
+            4'h7: jmp_taken_comb = (reg_r2_q != 32'd0);
+            4'h8: jmp_taken_comb = (reg_r3_q != 32'd0);
+            4'h9: jmp_taken_comb = osr_empty_flag;
+            4'hA: jmp_taken_comb = isr_full_flag;
+            4'hC: jmp_taken_comb = flag_to_q;
+            4'hF: jmp_taken_comb = flag_fifo_q;
+            default: jmp_taken_comb = acc_jmp_hit;
+        endcase
+    end
+
+    // ---- WAIT Condition ----
+    wire [2:0] wait_src = ir_pay[19:17];
+    wire       wait_pol = ir_pay[16];
+    wire [7:0] wait_idx = ir_pay[15:8];
+    wire [7:0] wait_to  = ir_pay[7:0];
+    wire [4:0] wait_pin_abs = (in_base_q + wait_idx[4:0] >= 5'd20)
+                              ? (in_base_q + wait_idx[4:0] - 5'd20)
+                              : (in_base_q + wait_idx[4:0]);
+    reg        wait_cond_met;
+    always @(*) begin
+        case (wait_src)
+            3'd0:    wait_cond_met = (gpio_in_sync[wait_pin_abs] == wait_pol);
+            3'd1:    wait_cond_met = wait_pol ? gpio_in_rise[wait_pin_abs]
+                                              : gpio_in_fall[wait_pin_abs];
+            3'd2:    wait_cond_met = (irq_flags_in[wait_idx[2:0]] == wait_pol);
+            3'd4:    wait_cond_met = !tx_full;
+            3'd5:    wait_cond_met = !rx_empty;
+            3'd7:    wait_cond_met = !tx_empty;
+            default: wait_cond_met = acc_wait_hit;
+        endcase
+    end
+
+    // Fast-event wakeup: DPLL stream RX (when ENABLE_ACCEL!=0), WAIT on pin/dpll edges, and TRACE
+    wire fast_clk_event = ((ir_op == OP_WAIT) && (wait_src == 3'd1)) ||
+                          (ir_op == OP_TRACE) || acc_fast_event;
+
+    // ---- TRACE Pin Group ----
+    wire [7:0] trace_mask8    = ir_pay[15:8];
+    wire [7:0] trace_pins_cur = ir_pay[0] ? {3'b0, gpio_in_sync[12:8]} : gpio_in_sync[7:0];
+    wire       trace_changed  = |((trace_pins_cur ^ trace_prev_q) & trace_mask8);
+
+    // ---- CSR Read Mux ----
+    always @(*) begin
+        case (host_csr_addr)
+            CSR_CTRL:      host_csr_rdata = {pc_q, 1'b0, acc_csr_ctrl_bits, push_thresh_q, pull_thresh_q,
+                                             autopush_en_q, autopull_en_q, 1'b0, run_q};
+            CSR_CLKDIV:    host_csr_rdata = {acc_clkdiv_hi, div_val_q};
+            CSR_PINCTRL_0: host_csr_rdata = {1'b0, ss_mode_q, ss_base_q, set_cnt_q, set_base_q,
+                                             in_base_q, out_cnt_q, out_base_q};
+            CSR_PINCTRL_1: host_csr_rdata = {24'd0, od_mask_q};
+            CSR_R0:        host_csr_rdata = reg_r0_q;
+            CSR_R1:        host_csr_rdata = reg_r1_q;
+            CSR_R2:        host_csr_rdata = reg_r2_q;
+            CSR_R3:        host_csr_rdata = reg_r3_q;
+            CSR_STATUS:    host_csr_rdata = {pc_q, tx_count, rx_count,
+                                             6'd0, busy_q, run_q,
+                                             acc_status_bits, flag_to_q,
+                                             flag_fifo_q, osr_empty_flag, flag_c_q, flag_z_q};
+            CSR_PIN_OWNER: host_csr_rdata = {12'd0, pin_owner_q};
+            default:       host_csr_rdata = acc_csr_sel ? acc_csr_rdata : 32'd0;
+        endcase
+    end
+
+    // ---- Combinational Control, Retirement & Unified Pin Drive ----
+    wire        core_exec_tick       = core_active && !prime_q && !jmp_bubble_q &&
+                                       !(busy_q && (delay_cnt_q != 4'd0)) &&
+                                       (step_en || exec_now_q || (busy_q && fast_clk_event));
+    wire        core_exec_valid      = !host_csr_we && core_exec_tick;
+    wire        first_cycle_c        = !busy_q;
+    wire        out_autopull_stall   = (ir_pay[6] || autopull_en_q) && (ir_pay[19:18] == 2'd0) && osr_empty_flag;
+    wire [31:0] par_out_sh_bits      = ir_pay[7] ? shr_res : out_src_val_comb;
+    wire [31:0] par_out_new_reg      = (cnt_eff_comb == 6'd32) ? 32'd0 : (ir_pay[7] ? shl_res : shr_res);
+    wire [5:0]  par_out_new_used_sum = osr_used_q + cnt_eff_comb;
+    wire [5:0]  par_out_new_used     = (par_out_new_used_sum > 6'd32) ? 6'd32 : par_out_new_used_sum;
+
+    wire [5:0]  in_st_ncnt           = (isr_cnt_q == 6'd32) ? 6'd32 : (isr_cnt_q + 6'd1);
+    wire [5:0]  in_st_rem_dec        = stream_started_q ? stream_rem_q : cnt_eff_comb;
+    wire        in_st_bit            = acc_in_bit;
+    wire [31:0] in_st_upd            = ir_pay[7] ? {out_src_val_comb[30:0], in_st_bit} : {in_st_bit, out_src_val_comb[31:1]};
+    wire        in_st_stall_full     = (ir_pay[19:18] == 2'd1) && (ir_pay[6] || autopush_en_q) &&
+                                       (in_st_ncnt >= eff_push_thresh) && rx_full;
+    wire [31:0] par_in_upd           = (cnt_eff_comb == 6'd32) ? cap_val_comb :
+                                       (ir_pay[7] ? (shl_res | cap_val_comb) : (shr_res | shl_res));
+    wire [5:0]  par_in_ncnt_sum      = isr_cnt_q + cnt_eff_comb;
+    wire [5:0]  par_in_ncnt          = (par_in_ncnt_sum > 6'd32) ? 6'd32 : par_in_ncnt_sum;
+
+    wire [31:0] xfer_new_src         = ir_pay[8] ? {out_src_val_comb[30:0], 1'b0} : {1'b0, out_src_val_comb[31:1]};
+    wire        xfer_in_b            = in_pins_window[0];
+    wire [31:0] xfer_new_dst         = ir_pay[8] ? {aux_reg_val_comb[30:0], xfer_in_b} : {xfer_in_b, aux_reg_val_comb[31:1]};
+    wire [5:0]  out_st_rem_cur       = stream_started_q ? stream_rem_q : cnt_eff_comb;
+    wire        _unused_pe           = &{wait_idx[7:5], par_out_sh_bits[31:20], 1'b0};
+
+    // ---- Optional Coprocessor Block (CRC + DPLL + Line Codec + TX Pacing) ----
     generate
         if (ENABLE_ACCEL != 0) begin : gen_accel
+            reg [1:0]  line_mode_q;
+            reg [1:0]  stuff_mode_q;
+            reg        diff_tx_en_q;
+            reg        tx_nrzi_init_q;
+            reg        tx_pace_en_q;
+            reg [11:0] dpll_period_q;
+            reg [3:0]  dpll_eop_bits_q;
+            reg [11:0] tx_pace_cnt_q;
+            reg        manch_half_q;
+            reg        dpll_en_q;
+            reg [4:0]  dpll_pin_q;
+
+            reg        crc_clr_pulse;
+            reg        crc_step_pulse;
+            reg        crc_din_bit;
+            reg        crc_cfg_poly_lo, crc_cfg_poly_hi, crc_cfg_init_lo, crc_cfg_init_hi, crc_cfg_ctrl;
+            reg [15:0] crc_cfg_imm;
+            reg        dpll_clr_pulse, dpll_sync_pulse;
+            reg        tx_stuff_clr_pulse;
+
+            wire [31:0] crc_poly_out, crc_init_out, crc_raw, crc_out;
+            wire [7:0]  crc_ctrl_out;
+            wire        crc_nz;
+            wire        _unused_acc = &{crc_raw, 1'b0};
+
+            wire        csr_crc_poly_we = host_csr_we && (host_csr_addr == CSR_CRC_POLY);
+            wire        csr_crc_init_we = host_csr_we && (host_csr_addr == CSR_CRC_INIT);
+            wire        csr_crc_ctrl_we = host_csr_we && (host_csr_addr == CSR_CRC_CTRL);
+            wire        csr_crc_val_we  = host_csr_we && (host_csr_addr == CSR_CRC_VAL);
+            wire [31:0] crc_wdata_mux   = (csr_crc_poly_we || csr_crc_init_we || csr_crc_ctrl_we || csr_crc_val_we)
+                                          ? host_csr_wdata : {16'd0, crc_cfg_imm};
+
+            wire dpll_tick, rx_data_valid, rx_decoded_bit, dpll_edge_pulse, eop_flag, stuff_err_flag;
+            wire tx_stuff_req, tx_encoded_bit;
+
+            wire [4:0] dpll_pin_b = (dpll_pin_q == 5'd19) ? 5'd0 : (dpll_pin_q + 5'd1);
+            wire       rx_pin_a   = gpio_in_sync[dpll_pin_q];
+            wire       rx_pin_b   = gpio_in_sync[dpll_pin_b];
+
+            assign acc_out_pace_wait = tx_pace_en_q && stream_started_q && (tx_pace_cnt_q != 12'd0);
+            assign acc_out_pace_done = tx_pace_en_q && stream_started_q && (stream_rem_q == 6'd0);
+            assign acc_out_pace_en   = tx_pace_en_q;
+            assign acc_out_diff_tx   = diff_tx_en_q;
+
+            wire out_stream_active_edge = core_exec_valid && (step_en || exec_now_q) &&
+                                          (ir_op == OP_OUT) && ir_pay[5] &&
+                                          !out_autopull_stall &&
+                                          !acc_out_pace_wait &&
+                                          !acc_out_pace_done &&
+                                          !(ir_pay[8] && (line_mode_q == 2'd2 || line_mode_q == 2'd3));
+            wire tx_stuff_step_comb = out_stream_active_edge && ir_pay[8] && tx_stuff_req;
+            wire tx_bit_step_comb   = out_stream_active_edge && ir_pay[8] && !tx_stuff_req;
+
             crc_unit u_crc (
                 .clk          (clk),
                 .rst_n        (rst_n),
@@ -426,245 +659,203 @@ module proto_engine #(
                 .tx_stuff_req    (tx_stuff_req),
                 .tx_encoded_bit  (tx_encoded_bit)
             );
+
+            assign acc_csr_ctrl_bits = {tx_pace_en_q, tx_nrzi_init_q, diff_tx_en_q, stuff_mode_q, line_mode_q};
+            assign acc_clkdiv_hi     = {dpll_eop_bits_q, dpll_period_q};
+            assign acc_csr_sel       = (host_csr_addr == CSR_CRC_POLY) ||
+                                       (host_csr_addr == CSR_CRC_CTRL) ||
+                                       (host_csr_addr == CSR_CRC_INIT) ||
+                                       (host_csr_addr == CSR_CRC_VAL);
+            assign acc_csr_rdata     = (host_csr_addr == CSR_CRC_POLY) ? crc_poly_out :
+                                       (host_csr_addr == CSR_CRC_CTRL) ? {24'd0, crc_ctrl_out} :
+                                       (host_csr_addr == CSR_CRC_INIT) ? crc_init_out : crc_out;
+            assign acc_status_bits   = {eop_flag, stuff_err_flag, crc_nz};
+            assign acc_crc_out       = crc_out;
+            assign acc_jmp_hit       = (jmp_cond == 4'hB) ? crc_nz : ((jmp_cond == 4'hD) ? eop_flag : stuff_err_flag);
+            assign acc_wait_hit      = (wait_src == 3'd3) ? dpll_tick : dpll_edge_pulse;
+            assign acc_fast_event    = ((ir_op == OP_IN) && ir_pay[5] && ir_pay[8]) ||
+                                       ((ir_op == OP_WAIT) && (wait_src == 3'd3 || wait_src == 3'd6));
+            assign acc_in_eop        = ir_pay[8] && eop_flag;
+            assign acc_in_rx_ready   = !ir_pay[8] || (dpll_tick && rx_data_valid);
+            assign acc_in_bit        = ir_pay[8] ? rx_decoded_bit : in_pins_window[0];
+
+            reg acc_out_bit_r, acc_out_adv_r;
+            always @(*) begin
+                acc_out_adv_r = 1'b0;
+                if (ir_pay[8] && (line_mode_q == 2'd2 || line_mode_q == 2'd3)) begin
+                    if (!stream_started_q || !manch_half_q) begin
+                        acc_out_bit_r = (line_mode_q == 2'd2) ? ~tx_raw_bit_comb : tx_raw_bit_comb;
+                    end else begin
+                        acc_out_bit_r = (line_mode_q == 2'd2) ? tx_raw_bit_comb : ~tx_raw_bit_comb;
+                        acc_out_adv_r = 1'b1;
+                    end
+                end else if (ir_pay[8] && tx_stuff_req) begin
+                    acc_out_bit_r = tx_encoded_bit;
+                end else begin
+                    acc_out_bit_r = ir_pay[8] ? tx_encoded_bit : tx_raw_bit_comb;
+                    acc_out_adv_r = 1'b1;
+                end
+            end
+            assign acc_out_bit = acc_out_bit_r;
+            assign acc_out_adv = acc_out_adv_r;
+
+            always @(posedge clk) begin
+                crc_clr_pulse      <= 1'b0;
+                crc_step_pulse     <= 1'b0;
+                crc_din_bit        <= 1'b0;
+                crc_cfg_poly_lo    <= 1'b0;
+                crc_cfg_poly_hi    <= 1'b0;
+                crc_cfg_init_lo    <= 1'b0;
+                crc_cfg_init_hi    <= 1'b0;
+                crc_cfg_ctrl       <= 1'b0;
+                crc_cfg_imm        <= 16'd0;
+                dpll_clr_pulse     <= 1'b0;
+                dpll_sync_pulse    <= 1'b0;
+                tx_stuff_clr_pulse <= 1'b0;
+
+                if (!rst_n) begin
+                    line_mode_q     <= 2'd0;
+                    stuff_mode_q    <= 2'd0;
+                    diff_tx_en_q    <= 1'b0;
+                    tx_nrzi_init_q  <= 1'b1;
+                    tx_pace_en_q    <= 1'b0;
+                    dpll_period_q   <= 12'd40;
+                    dpll_eop_bits_q <= 4'd2;
+                    tx_pace_cnt_q   <= 12'd0;
+                    manch_half_q    <= 1'b0;
+                    dpll_en_q       <= 1'b0;
+                    dpll_pin_q      <= 5'd8;
+                end else if (host_csr_we) begin
+                    case (host_csr_addr)
+                        CSR_CTRL: begin
+                            if (host_csr_wdata[1]) begin
+                                manch_half_q <= 1'b0;
+                                dpll_en_q    <= 1'b0;
+                            end
+                            line_mode_q    <= host_csr_wdata[17:16];
+                            stuff_mode_q   <= host_csr_wdata[19:18];
+                            diff_tx_en_q   <= host_csr_wdata[20];
+                            tx_nrzi_init_q <= host_csr_wdata[21];
+                            tx_pace_en_q   <= host_csr_wdata[22];
+                        end
+                        CSR_CLKDIV: begin
+                            dpll_period_q   <= host_csr_wdata[27:16];
+                            dpll_eop_bits_q <= host_csr_wdata[31:28];
+                        end
+                        default: ;
+                    endcase
+                end else if (core_exec_valid) begin
+                    case (ir_op)
+                        OP_SYS: begin
+                            case (ir_pay[19:16])
+                                4'h2: crc_clr_pulse      <= 1'b1;
+                                4'h3: tx_stuff_clr_pulse <= 1'b1;
+                                4'h5: dpll_clr_pulse     <= 1'b1;
+                                default: ;
+                            endcase
+                        end
+                        OP_OUT: begin
+                            if (!out_autopull_stall && ir_pay[5]) begin
+                                if (acc_out_pace_wait) begin
+                                    tx_pace_cnt_q <= tx_pace_cnt_q - 12'd1;
+                                end else if (!acc_out_pace_done) begin
+                                    if (!stream_started_q) manch_half_q <= 1'b0;
+                                    if (tx_pace_en_q) begin
+                                        tx_pace_cnt_q <= (dpll_period_q <= 12'd1) ? 12'd0 : (dpll_period_q - 12'd1);
+                                    end
+                                    if (ir_pay[8] && (line_mode_q == 2'd2 || line_mode_q == 2'd3)) begin
+                                        if (!stream_started_q || !manch_half_q) manch_half_q <= 1'b1;
+                                        else                                  manch_half_q <= 1'b0;
+                                    end
+                                    if (acc_out_adv && ir_pay[9]) begin
+                                        crc_step_pulse <= 1'b1;
+                                        crc_din_bit    <= tx_raw_bit_comb;
+                                    end
+                                end
+                            end else if (!out_autopull_stall && !ir_pay[5]) begin
+                                if (ir_pay[9] && (cnt_eff_comb == 6'd1)) begin
+                                    crc_step_pulse <= 1'b1;
+                                    crc_din_bit    <= par_out_sh_bits[0];
+                                end
+                            end
+                        end
+                        OP_IN: begin
+                            if (ir_pay[5]) begin
+                                if (!acc_in_eop && acc_in_rx_ready && !in_st_stall_full && ir_pay[9]) begin
+                                    crc_step_pulse <= 1'b1;
+                                    crc_din_bit    <= in_st_bit;
+                                end
+                            end else begin
+                                if (ir_pay[9] && (cnt_eff_comb == 6'd1)) begin
+                                    crc_step_pulse <= 1'b1;
+                                    crc_din_bit    <= cap_val_comb[0];
+                                end
+                            end
+                        end
+                        OP_XFER: begin
+                            if (ir_pay[9]) begin
+                                crc_step_pulse <= 1'b1;
+                                crc_din_bit    <= xfer_tx_bit_comb;
+                            end
+                        end
+                        OP_DPLL: begin
+                            case (ir_pay[19:17])
+                                3'd0: begin
+                                    dpll_en_q       <= 1'b1;
+                                    dpll_pin_q      <= (ir_pay[16:12] >= 5'd20) ? 5'd0 : ir_pay[16:12];
+                                    if (ir_pay[11:0] != 12'd0) dpll_period_q <= ir_pay[11:0];
+                                    dpll_sync_pulse <= 1'b1;
+                                end
+                                3'd1: dpll_sync_pulse <= 1'b1;
+                                3'd2: dpll_en_q       <= 1'b0;
+                                default: ;
+                            endcase
+                        end
+                        OP_PINCFG: begin
+                            if (ir_pay[19:16] == 4'h5) begin
+                                line_mode_q    <= ir_pay[1:0];
+                                stuff_mode_q   <= ir_pay[3:2];
+                                diff_tx_en_q   <= ir_pay[4];
+                                tx_nrzi_init_q <= ir_pay[5];
+                            end
+                        end
+                        OP_CRCCFG: begin
+                            crc_cfg_imm <= ir_pay[15:0];
+                            case (ir_pay[19:16])
+                                4'h0: crc_cfg_poly_lo <= 1'b1;
+                                4'h1: crc_cfg_poly_hi <= 1'b1;
+                                4'h2: crc_cfg_init_lo <= 1'b1;
+                                4'h3: crc_cfg_init_hi <= 1'b1;
+                                4'h4: crc_cfg_ctrl    <= 1'b1;
+                                4'h5: begin crc_step_pulse <= 1'b1; crc_din_bit <= ir_pay[0]; end
+                                default: ;
+                            endcase
+                        end
+                        default: ;
+                    endcase
+                end
+            end
         end else begin : gen_no_accel
-            wire _unused_acc = &{soft_reset_pulse, crc_clr_pulse, crc_step_pulse, crc_din_bit,
-                                 crc_cfg_poly_lo, crc_cfg_poly_hi, crc_cfg_init_lo, crc_cfg_init_hi,
-                                 crc_cfg_ctrl, crc_wdata_mux, dpll_en_q, dpll_clr_pulse, dpll_sync_pulse,
-                                 dpll_period_q, dpll_eop_bits_q, line_mode_q, stuff_mode_q, diff_tx_en_q,
-                                 rx_pin_a, rx_pin_b, tx_stuff_clr_pulse, tx_nrzi_init_q,
-                                 tx_bit_step_comb, tx_stuff_step_comb, tx_raw_bit_comb, 1'b0};
-            assign crc_poly_out   = 32'd0;
-            assign crc_init_out   = 32'd0;
-            assign crc_ctrl_out   = 8'd0;
-            assign crc_raw        = 32'd0;
-            assign crc_out        = 32'd0;
-            assign crc_nz         = 1'b0;
-            assign dpll_tick      = 1'b0;
-            assign rx_data_valid  = 1'b0;
-            assign rx_decoded_bit = 1'b0;
-            assign dpll_edge_pulse= 1'b0;
-            assign eop_flag       = 1'b0;
-            assign stuff_err_flag = 1'b0;
-            assign tx_stuff_req   = 1'b0;
-            assign tx_encoded_bit = tx_raw_bit_comb;
+            assign acc_csr_ctrl_bits = 7'd0;
+            assign acc_clkdiv_hi     = 16'd0;
+            assign acc_csr_sel       = 1'b0;
+            assign acc_csr_rdata     = 32'd0;
+            assign acc_status_bits   = 3'd0;
+            assign acc_crc_out       = 32'd0;
+            assign acc_jmp_hit       = 1'b0;
+            assign acc_wait_hit      = 1'b0;
+            assign acc_fast_event    = 1'b0;
+            assign acc_out_pace_wait = 1'b0;
+            assign acc_out_pace_done = 1'b0;
+            assign acc_out_pace_en   = 1'b0;
+            assign acc_out_diff_tx   = 1'b0;
+            assign acc_out_bit       = tx_raw_bit_comb;
+            assign acc_out_adv       = 1'b1;
+            assign acc_in_eop        = 1'b0;
+            assign acc_in_rx_ready   = 1'b1;
+            assign acc_in_bit        = in_pins_window[0];
         end
     endgenerate
-
-    wire [5:0] eff_pull_thresh = (pull_thresh_q == 6'd0) ? 6'd32 : pull_thresh_q;
-    wire [5:0] eff_push_thresh = (push_thresh_q == 6'd0) ? 6'd32 : push_thresh_q;
-    wire       osr_empty_flag  = (osr_used_q >= eff_pull_thresh);
-    wire       isr_full_flag   = (isr_cnt_q  >= eff_push_thresh);
-
-    // Combinational TX bit/stuff step strobes aligned to the exact clock edge of OP_OUT STREAM
-    wire out_stream_active_edge = core_active && !prime_q && !jmp_bubble_q &&
-                                  !(busy_q && (delay_cnt_q != 4'd0)) &&
-                                  (step_en || exec_now_q) && !host_csr_we &&
-                                  (ir_op == OP_OUT) && ir_pay[5] &&
-                                  !((ir_pay[6] || autopull_en_q) && (ir_pay[19:18] == 2'd0) && osr_empty_flag) &&
-                                  !(tx_pace_en_q && stream_started_q && (tx_pace_cnt_q != 12'd0)) &&
-                                  !(tx_pace_en_q && stream_started_q && (stream_rem_q == 6'd0)) &&
-                                  !(ir_pay[8] && (line_mode_q == 2'd2 || line_mode_q == 2'd3));
-    assign tx_stuff_step_comb = out_stream_active_edge && ir_pay[8] && tx_stuff_req;
-    assign tx_bit_step_comb   = out_stream_active_edge && ir_pay[8] && !tx_stuff_req;
-
-    // ---- Shared Combinational Barrel Shifters & ALU ----
-    wire [3:0]  alu_fn  = ir_pay[19:16];
-    wire [1:0]  alu_rd  = ir_pay[15:14];
-    wire [1:0]  alu_rs1 = ir_pay[13:12];
-    wire [1:0]  alu_rs2 = ir_pay[11:10];
-    wire        alu_ien = ir_pay[9];
-    wire [8:0]  alu_imm = ir_pay[8:0];
-
-    wire [31:0] alu_a = (alu_rs1 == 2'd0) ? reg_r0_q :
-                        (alu_rs1 == 2'd1) ? reg_r1_q :
-                        (alu_rs1 == 2'd2) ? reg_r2_q : reg_r3_q;
-    wire [31:0] alu_rs2_val = (alu_rs2 == 2'd0) ? reg_r0_q :
-                              (alu_rs2 == 2'd1) ? reg_r1_q :
-                              (alu_rs2 == 2'd2) ? reg_r2_q : reg_r3_q;
-    wire [31:0] alu_b = alu_ien ? {{23{alu_imm[8]}}, alu_imm} : alu_rs2_val;
-
-    wire [5:0]  cnt_eff_comb = (ir_pay[17:12] == 6'd0) ? 6'd32 : ir_pay[17:12];
-    wire [4:0]  rev_sh_amt   = 5'd0 - cnt_eff_comb[4:0]; // (32 - cnt) mod 32
-
-    reg [31:0] mask_c_comb;
-    integer    tm;
-    always @(*) begin
-        for (tm = 0; tm < 32; tm = tm + 1)
-            mask_c_comb[tm] = (cnt_eff_comb > tm[5:0]);
-    end
-
-    reg [31:0] cap_val_comb;
-    always @(*) begin
-        case (ir_pay[11:10])
-            2'd0: cap_val_comb = {12'd0, in_pins_window} & mask_c_comb;
-            2'd1: cap_val_comb = crc_out & mask_c_comb;
-            2'd2: cap_val_comb = {16'd0, global_cycle_cnt} & mask_c_comb;
-            2'd3: cap_val_comb = 32'd0;
-        endcase
-    end
-
-    reg [31:0] shl_a, shr_a;
-    reg [4:0]  shl_amt, shr_amt;
-    always @(*) begin
-        if (ir_op == OP_OUT) begin
-            shl_a   = out_src_val_comb;
-            shl_amt = cnt_eff_comb[4:0];
-            shr_a   = out_src_val_comb;
-            shr_amt = ir_pay[7] ? rev_sh_amt : cnt_eff_comb[4:0];
-        end else if (ir_op == OP_IN) begin
-            shl_a   = ir_pay[7] ? out_src_val_comb : cap_val_comb;
-            shl_amt = ir_pay[7] ? cnt_eff_comb[4:0] : rev_sh_amt;
-            shr_a   = out_src_val_comb;
-            shr_amt = cnt_eff_comb[4:0];
-        end else begin
-            shl_a   = alu_a;
-            shl_amt = alu_b[4:0];
-            shr_a   = alu_a;
-            shr_amt = alu_b[4:0];
-        end
-    end
-    wire [31:0] shl_res = shl_a << shl_amt;
-    wire [31:0] shr_res = shr_a >> shr_amt;
-
-    reg [31:0] alu_res;
-    reg        alu_carry;
-    always @(*) begin
-        alu_res   = 32'd0;
-        alu_carry = 1'b0;
-        case (alu_fn)
-            4'h0: alu_res = alu_b;
-            4'h1: {alu_carry, alu_res} = {1'b0, alu_a} + {1'b0, alu_b};
-            4'h2: {alu_carry, alu_res} = {1'b0, alu_a} - {1'b0, alu_b};
-            4'h3: alu_res = alu_a & alu_b;
-            4'h4: alu_res = alu_a | alu_b;
-            4'h5: alu_res = alu_a ^ alu_b;
-            4'h6: alu_res = shl_res;
-            4'h7: alu_res = shr_res;
-            4'h8: {alu_carry, alu_res} = {1'b0, alu_a} - {1'b0, alu_b};
-            4'h9: alu_res = ~alu_a;
-            4'hA: alu_res = bitrev32(alu_a);
-            4'hB: alu_res = {31'd0, ^alu_a};
-            4'hC: alu_res = crc_out;
-            4'hD: {alu_carry, alu_res} = {1'b0, alu_a} + 33'd1;
-            4'hE: {alu_carry, alu_res} = {1'b0, alu_a} - 33'd1;
-            4'hF: alu_res = {{24{alu_a[7]}}, alu_a[7:0]};
-        endcase
-    end
-
-    // ---- JMP Condition ----
-    wire [3:0] jmp_cond = ir_pay[19:16];
-    wire [4:0] jmp_pin  = (ir_pay[12:8] >= 5'd20) ? 5'd0 : ir_pay[12:8];
-    reg        jmp_taken_comb;
-    always @(*) begin
-        case (jmp_cond)
-            4'h0: jmp_taken_comb = 1'b1;
-            4'h1: jmp_taken_comb = flag_z_q;
-            4'h2: jmp_taken_comb = !flag_z_q;
-            4'h3: jmp_taken_comb = flag_c_q;
-            4'h4: jmp_taken_comb = !flag_c_q;
-            4'h5: jmp_taken_comb = gpio_in_sync[jmp_pin];
-            4'h6: jmp_taken_comb = !gpio_in_sync[jmp_pin];
-            4'h7: jmp_taken_comb = (reg_r2_q != 32'd0);
-            4'h8: jmp_taken_comb = (reg_r3_q != 32'd0);
-            4'h9: jmp_taken_comb = osr_empty_flag;
-            4'hA: jmp_taken_comb = isr_full_flag;
-            4'hB: jmp_taken_comb = crc_nz;
-            4'hC: jmp_taken_comb = flag_to_q;
-            4'hD: jmp_taken_comb = eop_flag;
-            4'hE: jmp_taken_comb = stuff_err_flag;
-            4'hF: jmp_taken_comb = flag_fifo_q;
-        endcase
-    end
-
-    // ---- WAIT Condition ----
-    wire [2:0] wait_src = ir_pay[19:17];
-    wire       wait_pol = ir_pay[16];
-    wire [7:0] wait_idx = ir_pay[15:8];
-    wire [7:0] wait_to  = ir_pay[7:0];
-    wire [4:0] wait_pin_abs = (in_base_q + wait_idx[4:0] >= 5'd20)
-                              ? (in_base_q + wait_idx[4:0] - 5'd20)
-                              : (in_base_q + wait_idx[4:0]);
-    reg        wait_cond_met;
-    always @(*) begin
-        case (wait_src)
-            3'd0: wait_cond_met = (gpio_in_sync[wait_pin_abs] == wait_pol);
-            3'd1: wait_cond_met = wait_pol ? gpio_in_rise[wait_pin_abs]
-                                           : gpio_in_fall[wait_pin_abs];
-            3'd2: wait_cond_met = (irq_flags_in[wait_idx[2:0]] == wait_pol);
-            3'd3: wait_cond_met = dpll_tick;
-            3'd4: wait_cond_met = !tx_full;
-            3'd5: wait_cond_met = !rx_empty;
-            3'd6: wait_cond_met = dpll_edge_pulse;
-            3'd7: wait_cond_met = !tx_empty;
-        endcase
-    end
-
-    // Fast-event wakeup: DPLL stream RX, WAIT on pin/dpll/irq edges, and TRACE run at full clk rate
-    wire fast_clk_event = ((ir_op == OP_IN)    && ir_pay[5] && ir_pay[8]) ||
-                          ((ir_op == OP_WAIT)  && (wait_src == 3'd1 || wait_src == 3'd3 || wait_src == 3'd6)) ||
-                          (ir_op == OP_TRACE);
-
-    // ---- TRACE Pin Group ----
-    wire [7:0] trace_mask8    = ir_pay[15:8];
-    wire [7:0] trace_pins_cur = ir_pay[0] ? {3'b0, gpio_in_sync[12:8]} : gpio_in_sync[7:0];
-    wire       trace_changed  = |((trace_pins_cur ^ trace_prev_q) & trace_mask8);
-
-    // ---- CSR Read Mux ----
-    always @(*) begin
-        case (host_csr_addr)
-            CSR_CTRL:      host_csr_rdata = {pc_q, 1'b0, tx_pace_en_q, tx_nrzi_init_q, diff_tx_en_q,
-                                             stuff_mode_q, line_mode_q, push_thresh_q, pull_thresh_q,
-                                             autopush_en_q, autopull_en_q, 1'b0, run_q};
-            CSR_CLKDIV:    host_csr_rdata = {dpll_eop_bits_q, dpll_period_q, div_val_q};
-            CSR_PINCTRL_0: host_csr_rdata = {1'b0, ss_mode_q, ss_base_q, set_cnt_q, set_base_q,
-                                             in_base_q, out_cnt_q, out_base_q};
-            CSR_PINCTRL_1: host_csr_rdata = {24'd0, od_mask_q};
-            CSR_CRC_POLY:  host_csr_rdata = crc_poly_out;
-            CSR_CRC_CTRL:  host_csr_rdata = {24'd0, crc_ctrl_out};
-            CSR_CRC_INIT:  host_csr_rdata = crc_init_out;
-            CSR_CRC_VAL:   host_csr_rdata = crc_out;
-            CSR_R0:        host_csr_rdata = reg_r0_q;
-            CSR_R1:        host_csr_rdata = reg_r1_q;
-            CSR_R2:        host_csr_rdata = reg_r2_q;
-            CSR_R3:        host_csr_rdata = reg_r3_q;
-            CSR_STATUS:    host_csr_rdata = {pc_q, tx_count, rx_count,
-                                             6'd0, busy_q, run_q,
-                                             eop_flag, stuff_err_flag, crc_nz, flag_to_q,
-                                             flag_fifo_q, osr_empty_flag, flag_c_q, flag_z_q};
-            CSR_PIN_OWNER: host_csr_rdata = {12'd0, pin_owner_q};
-            default:       host_csr_rdata = 32'd0;
-        endcase
-    end
-
-    // ---- Combinational Control, Retirement & Unified Pin Drive ----
-    wire        core_exec_tick       = core_active && !prime_q && !jmp_bubble_q &&
-                                       !(busy_q && (delay_cnt_q != 4'd0)) &&
-                                       (step_en || exec_now_q || (busy_q && fast_clk_event));
-    wire        first_cycle_c        = !busy_q;
-    wire        out_autopull_stall   = (ir_pay[6] || autopull_en_q) && (ir_pay[19:18] == 2'd0) && osr_empty_flag;
-    wire        out_stream_pace_wait = tx_pace_en_q && stream_started_q && (tx_pace_cnt_q != 12'd0);
-    wire        out_stream_pace_done = tx_pace_en_q && stream_started_q && (stream_rem_q == 6'd0);
-    wire [31:0] par_out_sh_bits      = ir_pay[7] ? shr_res : out_src_val_comb;
-    wire [31:0] par_out_new_reg      = (cnt_eff_comb == 6'd32) ? 32'd0 : (ir_pay[7] ? shl_res : shr_res);
-    wire [5:0]  par_out_new_used_sum = osr_used_q + cnt_eff_comb;
-    wire [5:0]  par_out_new_used     = (par_out_new_used_sum > 6'd32) ? 6'd32 : par_out_new_used_sum;
-
-    wire [5:0]  in_st_ncnt           = (isr_cnt_q == 6'd32) ? 6'd32 : (isr_cnt_q + 6'd1);
-    wire [5:0]  in_st_rem_dec        = stream_started_q ? stream_rem_q : cnt_eff_comb;
-    wire        in_st_bit            = ir_pay[8] ? rx_decoded_bit : gpio_in_sync[in_base_q];
-    wire [31:0] in_st_upd            = ir_pay[7] ? {out_src_val_comb[30:0], in_st_bit} : {in_st_bit, out_src_val_comb[31:1]};
-    wire        in_st_stall_full     = (ir_pay[19:18] == 2'd1) && (ir_pay[6] || autopush_en_q) &&
-                                       (in_st_ncnt >= eff_push_thresh) && rx_full;
-    wire [31:0] par_in_upd           = (cnt_eff_comb == 6'd32) ? cap_val_comb :
-                                       (ir_pay[7] ? (shl_res | cap_val_comb) : (shr_res | shl_res));
-    wire [5:0]  par_in_ncnt_sum      = isr_cnt_q + cnt_eff_comb;
-    wire [5:0]  par_in_ncnt          = (par_in_ncnt_sum > 6'd32) ? 6'd32 : par_in_ncnt_sum;
-
-    wire [31:0] xfer_new_src         = ir_pay[8] ? {out_src_val_comb[30:0], 1'b0} : {1'b0, out_src_val_comb[31:1]};
-    wire        xfer_in_b            = gpio_in_sync[in_base_q];
-    wire [31:0] xfer_new_dst         = ir_pay[8] ? {dst_17_16_comb[30:0], xfer_in_b} : {xfer_in_b, dst_17_16_comb[31:1]};
-    wire [5:0]  out_st_rem_cur       = stream_started_q ? stream_rem_q : cnt_eff_comb;
-    wire        _unused_pe           = &{crc_raw, wait_idx[7:5], par_out_sh_bits[31:20], 1'b0};
 
     reg [7:0]   irq_eff_mask_c;
     always @(*) begin
@@ -699,7 +890,7 @@ module proto_engine #(
         pin_upd_val    = 20'd0;
         out_b_c        = 1'b0;
 
-        if (rst_n && !host_csr_we && core_exec_tick) begin
+        if (core_exec_valid) begin
             ss_upd_en = first_cycle_c;
             case (ir_op)
                 OP_SYS, OP_MOVI, OP_ALU, OP_DPLL, OP_PINCFG, OP_CRCCFG: begin
@@ -716,28 +907,17 @@ module proto_engine #(
                 OP_OUT: begin
                     if (!out_autopull_stall) begin
                         if (ir_pay[5]) begin
-                            if (!out_stream_pace_wait) begin
-                                if (out_stream_pace_done) begin
+                            if (!acc_out_pace_wait) begin
+                                if (acc_out_pace_done) begin
                                     retire_req = 1'b1;
                                 end else begin
-                                    if (ir_pay[8] && (line_mode_q == 2'd2 || line_mode_q == 2'd3)) begin
-                                        if (!stream_started_q || !manch_half_q) begin
-                                            out_b_c = (line_mode_q == 2'd2) ? ~tx_raw_bit_comb : tx_raw_bit_comb;
-                                        end else begin
-                                            out_b_c        = (line_mode_q == 2'd2) ? tx_raw_bit_comb : ~tx_raw_bit_comb;
-                                            out_stream_adv = 1'b1;
-                                        end
-                                    end else if (ir_pay[8] && tx_stuff_req) begin
-                                        out_b_c = tx_encoded_bit;
-                                    end else begin
-                                        out_b_c        = ir_pay[8] ? tx_encoded_bit : tx_raw_bit_comb;
-                                        out_stream_adv = 1'b1;
-                                    end
+                                    out_b_c        = acc_out_bit;
+                                    out_stream_adv = acc_out_adv;
                                     pin_upd_out_en = 1'b1;
                                     pin_upd_base   = out_base_q;
-                                    pin_upd_cnt    = diff_tx_en_q ? 5'd2 : 5'd1;
-                                    pin_upd_val    = diff_tx_en_q ? {18'd0, ~out_b_c, out_b_c} : {19'd0, out_b_c};
-                                    if (out_stream_adv && (out_st_rem_cur == 6'd1) && !tx_pace_en_q) begin
+                                    pin_upd_cnt    = acc_out_diff_tx ? 5'd2 : 5'd1;
+                                    pin_upd_val    = acc_out_diff_tx ? {18'd0, ~out_b_c, out_b_c} : {19'd0, out_b_c};
+                                    if (out_stream_adv && (out_st_rem_cur == 6'd1) && !acc_out_pace_en) begin
                                         retire_req = 1'b1;
                                     end
                                 end
@@ -756,10 +936,10 @@ module proto_engine #(
                 end
                 OP_IN: begin
                     if (ir_pay[5]) begin
-                        if (ir_pay[8] && eop_flag) begin
+                        if (acc_in_eop) begin
                             retire_req     = 1'b1;
                             retire_dly_val = 4'd0;
-                        end else if (!ir_pay[8] || (dpll_tick && rx_data_valid)) begin
+                        end else if (acc_in_rx_ready) begin
                             if (!in_st_stall_full && (in_st_rem_dec == 6'd1)) begin
                                 retire_req = 1'b1;
                             end
@@ -857,18 +1037,6 @@ module proto_engine #(
         rx_push_pulse       <= 1'b0;
         tx_flush_pulse      <= 1'b0;
         rx_flush_pulse      <= 1'b0;
-        crc_clr_pulse       <= 1'b0;
-        crc_step_pulse      <= 1'b0;
-        crc_din_bit         <= 1'b0;
-        crc_cfg_poly_lo     <= 1'b0;
-        crc_cfg_poly_hi     <= 1'b0;
-        crc_cfg_init_lo     <= 1'b0;
-        crc_cfg_init_hi     <= 1'b0;
-        crc_cfg_ctrl        <= 1'b0;
-        crc_cfg_imm         <= 16'd0;
-        dpll_clr_pulse      <= 1'b0;
-        dpll_sync_pulse     <= 1'b0;
-        tx_stuff_clr_pulse  <= 1'b0;
         irq_set_out         <= 8'd0;
         irq_clr_out         <= 8'd0;
 
@@ -878,15 +1046,7 @@ module proto_engine #(
             autopush_en_q    <= 1'b0;
             pull_thresh_q    <= 6'd0;
             push_thresh_q    <= 6'd0;
-            line_mode_q      <= 2'd0;
-            stuff_mode_q     <= 2'd0;
-            diff_tx_en_q     <= 1'b0;
-            tx_nrzi_init_q   <= 1'b1;
-            tx_pace_en_q     <= 1'b0;
             div_val_q        <= 16'd16;
-            dpll_period_q    <= 12'd40;
-            dpll_eop_bits_q  <= 4'd2;
-            tx_pace_cnt_q    <= 12'd0;
             out_base_q       <= 5'd0;
             out_cnt_q        <= 5'd1;
             in_base_q        <= 5'd8;
@@ -912,7 +1072,6 @@ module proto_engine #(
             exec_now_q       <= 1'b0;
             step_active_q    <= 1'b0;
             stream_rem_q     <= 6'd0;
-            manch_half_q     <= 1'b0;
             stream_started_q <= 1'b0;
             wait_to_cnt_q    <= 8'd0;
             wait_active_q    <= 1'b0;
@@ -928,8 +1087,6 @@ module proto_engine #(
             ret_stack_0_q    <= 8'd0;
             ret_stack_1_q    <= 8'd0;
             ret_sp_q         <= 2'd0;
-            dpll_en_q        <= 1'b0;
-            dpll_pin_q       <= 5'd8;
             trace_prev_q     <= 8'd0;
             trace_armed_q    <= 1'b0;
             trace_last_ts_q  <= 16'd0;
@@ -960,7 +1117,6 @@ module proto_engine #(
                             delay_cnt_q      <= 4'd0;
                             jmp_pend_q       <= 1'b0;
                             stream_rem_q     <= 6'd0;
-                            manch_half_q     <= 1'b0;
                             stream_started_q <= 1'b0;
                             wait_active_q    <= 1'b0;
                             osr_used_q       <= 6'd32;
@@ -971,7 +1127,6 @@ module proto_engine #(
                             flag_fifo_q      <= 1'b0;
                             zol_active_q     <= 1'b0;
                             ret_sp_q         <= 2'd0;
-                            dpll_en_q        <= 1'b0;
                             trace_armed_q    <= 1'b0;
                             reg_r0_q         <= 32'd0;
                             reg_r1_q         <= 32'd0;
@@ -986,16 +1141,9 @@ module proto_engine #(
                         autopush_en_q  <= host_csr_wdata[3];
                         pull_thresh_q  <= host_csr_wdata[9:4];
                         push_thresh_q  <= host_csr_wdata[15:10];
-                        line_mode_q    <= host_csr_wdata[17:16];
-                        stuff_mode_q   <= host_csr_wdata[19:18];
-                        diff_tx_en_q   <= host_csr_wdata[20];
-                        tx_nrzi_init_q <= host_csr_wdata[21];
-                        tx_pace_en_q   <= host_csr_wdata[22];
                     end
                     CSR_CLKDIV: begin
                         div_val_q       <= host_csr_wdata[15:0];
-                        dpll_period_q   <= host_csr_wdata[27:16];
-                        dpll_eop_bits_q <= host_csr_wdata[31:28];
                     end
                     CSR_PINCTRL_0: begin
                         out_base_q <= host_csr_wdata[4:0];
@@ -1064,10 +1212,7 @@ module proto_engine #(
                                     zol_start_q  <= ir_pay[7:0];
                                     zol_end_q    <= ir_pay[15:8];
                                 end
-                                4'h2: crc_clr_pulse      <= 1'b1;
-                                4'h3: tx_stuff_clr_pulse <= 1'b1;
-                                4'h4: run_q              <= 1'b0;
-                                4'h5: dpll_clr_pulse     <= 1'b1;
+                                4'h4: run_q <= 1'b0;
                                 default: ;
                             endcase
                         end
@@ -1118,9 +1263,9 @@ module proto_engine #(
                                 end
                                 busy_q <= 1'b1;
                             end else if (ir_pay[5]) begin
-                                if (out_stream_pace_wait) begin
-                                    tx_pace_cnt_q <= tx_pace_cnt_q - 12'd1;
-                                end else if (out_stream_pace_done) begin
+                                if (acc_out_pace_wait) begin
+                                    // tx_pace_cnt_q updated inside gen_accel
+                                end else if (acc_out_pace_done) begin
                                     stream_started_q <= 1'b0;
                                     if ((ir_pay[6] || autopull_en_q) && (ir_pay[19:18] == 2'd0) &&
                                         osr_empty_flag && !tx_empty) begin
@@ -1132,21 +1277,9 @@ module proto_engine #(
                                     if (!stream_started_q) begin
                                         stream_started_q <= 1'b1;
                                         stream_rem_q     <= cnt_eff_comb;
-                                        manch_half_q     <= 1'b0;
                                         busy_q           <= 1'b1;
                                     end
-                                    if (tx_pace_en_q) begin
-                                        tx_pace_cnt_q <= (dpll_period_q <= 12'd1) ? 12'd0 : (dpll_period_q - 12'd1);
-                                    end
-                                    if (ir_pay[8] && (line_mode_q == 2'd2 || line_mode_q == 2'd3)) begin
-                                        if (!stream_started_q || !manch_half_q) manch_half_q <= 1'b1;
-                                        else                                  manch_half_q <= 1'b0;
-                                    end
                                     if (out_stream_adv) begin
-                                        if (ir_pay[9]) begin
-                                            crc_step_pulse <= 1'b1;
-                                            crc_din_bit    <= tx_raw_bit_comb;
-                                        end
                                         if (ir_pay[19:18] == 2'd0) begin
                                             reg_r0_q   <= ir_pay[7] ? {out_src_val_comb[30:0], 1'b0} : {1'b0, out_src_val_comb[31:1]};
                                             osr_used_q <= osr_used_q + 6'd1;
@@ -1159,7 +1292,7 @@ module proto_engine #(
                                             endcase
                                         end
                                         if (out_st_rem_cur == 6'd1) begin
-                                            if (tx_pace_en_q) begin
+                                            if (acc_out_pace_en) begin
                                                 stream_rem_q <= 6'd0;
                                             end else begin
                                                 stream_started_q <= 1'b0;
@@ -1176,10 +1309,6 @@ module proto_engine #(
                                     end
                                 end
                             end else begin
-                                if (ir_pay[9] && cnt_eff_comb == 6'd1) begin
-                                    crc_step_pulse <= 1'b1;
-                                    crc_din_bit    <= par_out_sh_bits[0];
-                                end
                                 if (ir_pay[19:18] == 2'd0) begin
                                     if ((ir_pay[6] || autopull_en_q) && (par_out_new_used >= eff_pull_thresh) && !tx_empty) begin
                                         reg_r0_q     <= tx_rdata;
@@ -1207,7 +1336,7 @@ module proto_engine #(
                                     stream_rem_q     <= cnt_eff_comb;
                                     busy_q           <= 1'b1;
                                 end
-                                if (ir_pay[8] && eop_flag) begin
+                                if (acc_in_eop) begin
                                     stream_started_q <= 1'b0;
                                     if ((ir_pay[6] || autopush_en_q) && (ir_pay[19:18] == 2'd1) && (isr_cnt_q != 6'd0) && !rx_full) begin
                                         rx_push_pulse <= 1'b1;
@@ -1215,7 +1344,7 @@ module proto_engine #(
                                         reg_r1_q      <= 32'd0;
                                         isr_cnt_q     <= 6'd0;
                                     end
-                                end else if (!ir_pay[8] || (dpll_tick && rx_data_valid)) begin
+                                end else if (acc_in_rx_ready) begin
                                     if (ir_pay[19:18] == 2'd1) begin
                                         if ((ir_pay[6] || autopush_en_q) && (in_st_ncnt >= eff_push_thresh)) begin
                                             if (!rx_full) begin
@@ -1237,16 +1366,11 @@ module proto_engine #(
                                         endcase
                                     end
                                     if (!in_st_stall_full) begin
-                                        if (ir_pay[9]) begin crc_step_pulse <= 1'b1; crc_din_bit <= in_st_bit; end
                                         if (in_st_rem_dec == 6'd1) stream_started_q <= 1'b0;
                                         else                       stream_rem_q     <= in_st_rem_dec - 6'd1;
                                     end
                                 end
                             end else begin
-                                if (ir_pay[9] && cnt_eff_comb == 6'd1) begin
-                                    crc_step_pulse <= 1'b1;
-                                    crc_din_bit    <= cap_val_comb[0];
-                                end
                                 if (ir_pay[19:18] == 2'd1) begin
                                     if ((ir_pay[6] || autopush_en_q) && (par_in_ncnt >= eff_push_thresh) && !rx_full) begin
                                         rx_push_pulse <= 1'b1;
@@ -1269,10 +1393,6 @@ module proto_engine #(
                         end
 
                         OP_XFER: begin
-                            if (ir_pay[9]) begin
-                                crc_step_pulse <= 1'b1;
-                                crc_din_bit    <= xfer_tx_bit_comb;
-                            end
                             if (ir_pay[19:18] == ir_pay[17:16]) begin
                                 case (ir_pay[19:18])
                                     2'd0: reg_r0_q <= xfer_new_dst;
@@ -1327,7 +1447,7 @@ module proto_engine #(
                                     if (rx_full) busy_q <= 1'b1;
                                     else begin
                                         rx_push_pulse <= 1'b1;
-                                        rx_wdata_next <= fifo_16_15_comb;
+                                        rx_wdata_next <= aux_reg_val_comb;
                                         if (ir_pay[16:15] == 2'd1) begin reg_r1_q <= 32'd0; isr_cnt_q <= 6'd0; end
                                         flag_fifo_q <= 1'b0;
                                     end
@@ -1335,7 +1455,7 @@ module proto_engine #(
                                 3'd3: begin
                                     if (!rx_full) begin
                                         rx_push_pulse <= 1'b1;
-                                        rx_wdata_next <= fifo_16_15_comb;
+                                        rx_wdata_next <= aux_reg_val_comb;
                                         if (ir_pay[16:15] == 2'd1) begin reg_r1_q <= 32'd0; isr_cnt_q <= 6'd0; end
                                         flag_fifo_q <= 1'b0;
                                     end else flag_fifo_q <= 1'b1;
@@ -1410,19 +1530,7 @@ module proto_engine #(
                             endcase
                         end
 
-                        OP_DPLL: begin
-                            case (ir_pay[19:17])
-                                3'd0: begin
-                                    dpll_en_q  <= 1'b1;
-                                    dpll_pin_q <= (ir_pay[16:12] >= 5'd20) ? 5'd0 : ir_pay[16:12];
-                                    if (ir_pay[11:0] != 12'd0) dpll_period_q <= ir_pay[11:0];
-                                    dpll_sync_pulse <= 1'b1;
-                                end
-                                3'd1: dpll_sync_pulse <= 1'b1;
-                                3'd2: dpll_en_q       <= 1'b0;
-                                default: ;
-                            endcase
-                        end
+                        OP_DPLL: ;
 
                         OP_TRACE: begin
                             if (ir_pay[19:16] == 4'd1) begin
@@ -1457,28 +1565,11 @@ module proto_engine #(
                                 4'h2: begin set_base_q <= ir_pay[4:0]; set_cnt_q <= ir_pay[7:5]; end
                                 4'h3: begin ss_base_q <= ir_pay[4:0]; ss_mode_q <= ir_pay[7:5]; end
                                 4'h4: od_mask_q <= ir_pay[7:0];
-                                4'h5: begin
-                                    line_mode_q    <= ir_pay[1:0];
-                                    stuff_mode_q   <= ir_pay[3:2];
-                                    diff_tx_en_q   <= ir_pay[4];
-                                    tx_nrzi_init_q <= ir_pay[5];
-                                end
                                 default: ;
                             endcase
                         end
 
-                        OP_CRCCFG: begin
-                            crc_cfg_imm <= ir_pay[15:0];
-                            case (ir_pay[19:16])
-                                4'h0: crc_cfg_poly_lo <= 1'b1;
-                                4'h1: crc_cfg_poly_hi <= 1'b1;
-                                4'h2: crc_cfg_init_lo <= 1'b1;
-                                4'h3: crc_cfg_init_hi <= 1'b1;
-                                4'h4: crc_cfg_ctrl    <= 1'b1;
-                                4'h5: begin crc_step_pulse <= 1'b1; crc_din_bit <= ir_pay[0]; end
-                                default: ;
-                            endcase
-                        end
+                        OP_CRCCFG: ;
 
                         OP_EXT: begin
                             if (ir_pay[19:16] == 4'h0) begin
